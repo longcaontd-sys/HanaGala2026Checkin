@@ -201,6 +201,7 @@
 			}
 
 			// ==================== THÔNG TIN SỰ KIỆN (lấy từ Sheet qua Apps Script) ====================
+			const EVENT_TBA = 'Sẽ cập nhật'; // hiện khi ô thời gian / địa điểm trong Sheet còn trống
 			let eventInfo = null;    // { time, place } đã tải trong lần mở trang này
 			let eventLoading = false; // đang tải
 			let eventError = '';      // lý do lỗi gần nhất, hiện chữ nhỏ để dễ tìm nguyên nhân
@@ -227,9 +228,10 @@
 				if (eventInfo) {
 					const q = encodeURIComponent(eventInfo.place);
 					el.innerHTML = title
-						+ (eventInfo.time ? `<div class="event-row"><span>🕐 Bắt đầu check-in</span><b>${escapeHtml(formatEventTime(eventInfo.time))}</b></div>` : '')
-						+ (eventInfo.place ? `<div class="event-row"><span>📍 Địa điểm</span><b>${escapeHtml(eventInfo.place)}</b></div>
-							<iframe class="event-map" title="Bản đồ địa điểm sự kiện" src="https://www.google.com/maps?q=${q}&hl=vi&z=16&output=embed" allowfullscreen></iframe>
+						+ `<div class="event-row"><span>🕐 Bắt đầu check-in</span><b>${escapeHtml(formatEventTime(eventInfo.time) || EVENT_TBA)}</b></div>`
+						+ `<div class="event-row"><span>📍 Địa điểm</span><b>${escapeHtml(eventInfo.place || EVENT_TBA)}</b></div>`
+						// Chưa có địa điểm thì không hiện bản đồ và nút chỉ đường
+						+ (eventInfo.place ? `<iframe class="event-map" title="Bản đồ địa điểm sự kiện" src="https://www.google.com/maps?q=${q}&hl=vi&z=16&output=embed" allowfullscreen></iframe>
 							<a class="btn-link" href="https://www.google.com/maps/dir/?api=1&destination=${q}" target="_blank" rel="noopener">🧭 Chỉ đường</a>` : '');
 				} else if (failed) {
 					el.innerHTML = title + `<p>Không tải được thông tin sự kiện.</p><button onclick="loadEventInfo()">Thử lại</button><div class="device-small">${escapeHtml(eventError)}</div>`;
@@ -247,8 +249,8 @@
 					const res = await fetch(`${SCRIPT_URL}?action=event`, { credentials: 'omit', signal: abort.signal });
 					if (!res.ok) throw new Error('HTTP ' + res.status);
 					const data = await res.json();
-					if (data.status !== 'event' || !(data.time || data.place)) throw new Error(data.message || 'Thiếu thông tin sự kiện');
-					return { time: data.time, place: data.place };
+					if (data.status !== 'event') throw new Error(data.message || 'Thiếu thông tin sự kiện');
+					return { time: data.time || '', place: data.place || '' }; // ô trống trong Sheet -> ''
 				} finally { clearTimeout(timer); }
 			}
 
