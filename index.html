@@ -59,7 +59,7 @@
 					</div>
 					<select id="camera-select" class="hidden" aria-label="Chọn camera"></select>
 				</div>
-				<p class="scan-tip">Mã QR nhỏ: giữ máy cách 15–25 cm rồi tăng zoom, chạm vào hình để lấy nét lại, hoặc thử camera khác.</p>
+				<p class="scan-tip">Mã QR nhỏ: giữ máy cách 20–25 cm rồi tăng zoom (đừng đưa sát), chạm vào mã để lấy nét lại, hoặc thử camera khác.</p>
 			</div>
 
 			<!-- Khu vực hiển thị kết quả -->
@@ -252,6 +252,10 @@
 			const SCAN_FRACTION = 0.8;            // vùng giải mã = 80% cạnh ngắn (khớp .scan-frame)
 			const MAX_DECODE_SIDE = 1000;         // giới hạn kích thước ảnh đưa vào jsQR (tốc độ)
 			const SCAN_INTERVAL_MS = 80;
+			const DEFAULT_ZOOM = 2;               // zoom sẵn để BTC giữ máy đủ xa cho camera lấy nét được
+			const REFOCUS_EVERY_MS = 4000;        // chưa đọc được mã sau chừng này thì tự lấy nét lại
+			const FOCUS_SETTLE_MS = 1200;         // thời gian chờ ống kính lấy nét xong
+			const SCAN_HINT = 'Đưa mã QR vào khung để check-in';
 
 			const video = document.getElementById('video');
 			const zoomWrap = document.getElementById('zoom-wrap');
@@ -264,6 +268,11 @@
 			let stream = null;      // MediaStream đang chạy
 			let track = null;       // video track đang chạy
 			let trackCaps = {};     // khả năng của camera (zoom, focusMode...)
+			let currentZoom = null; // mức zoom đang dùng (null = máy không hỗ trợ zoom)
+			let refocusing = false; // đang trong một lượt lấy nét lại
+			let focusRun = 0;       // số thứ tự lượt lấy nét
+			let lastFocusAt = 0;    // lần lấy nét gần nhất
+			let focusProbed = false; // đã dò camera có lấy nét trong lần mở trang này
 			let busy = true;        // true = không giải mã (đang xử lý kết quả / camera chưa sẵn sàng)
 			let loopTimer = null;
 			let detector = null;    // BarcodeDetector nếu trình duyệt hỗ trợ QR
@@ -290,9 +299,46 @@
 				return c;
 			}
 
-			function applyConstraint(obj) {
+			function focusModes() { return trackCaps.focusMode || []; }
+
+			// Mỗi lần applyConstraints sẽ THAY toàn bộ yêu cầu trước đó, nên luôn gửi kèm cả
+			// lấy nét và zoom; nếu chỉ gửi zoom thì có thể mất chế độ lấy nét liên tục.
+			function applyCamera(focusMode, point) {
 				if (!track || !track.applyConstraints) return Promise.resolve();
-				return track.applyConstraints({ advanced: [obj] }).catch(function() {});
+				const t = track;
+				const set = {};
+				if (focusModes().indexOf(focusMode) !== -1) set.focusMode = focusMode;
+				if (currentZoom !== null) set.zoom = currentZoom;
+				if (!Object.keys(set).length) return Promise.resolve();
+
+				const plain = function() { return t.applyConstraints({ advanced: [set] }).catch(function() {}); };
+				const supported = navigator.mediaDevices.getSupportedConstraints ? navigator.mediaDevices.getSupportedConstraints() : {};
+				if (!point || !supported.pointsOfInterest) return plain();
+				return t.applyConstraints({ advanced: [Object.assign({ pointsOfInterest: [point] }, set)] }).catch(plain);
+			}
+
+			// Buộc ống kính lấy nét lại, rồi trả về chế độ liên tục.
+			// Trả về false nếu máy không cho trang web điều khiển lấy nét (vd iPhone).
+			function refocus(point) {
+				const modes = focusModes();
+				const canContinuous = modes.indexOf('continuous') !== -1;
+				let kick = null, settle = FOCUS_SETTLE_MS;
+				if (modes.indexOf('single-shot') !== -1) kick = 'single-shot';
+				else if (canContinuous && modes.indexOf('manual') !== -1) { kick = 'manual'; settle = 100; }
+				if (!kick) return false;
+
+				const t = track;
+				const run = ++focusRun; // lượt mới (vd chạm tay) thay lượt đang chạy
+				refocusing = true;
+				lastFocusAt = Date.now();
+				applyCamera(kick, point).then(function() {
+					setTimeout(function() {
+						if (run !== focusRun) return;
+						refocusing = false;
+						if (track === t && canContinuous) applyCamera('continuous', point);
+					}, settle);
+				});
+				return true;
 			}
 
 			// Sau khi camera chạy: bật lấy nét liên tục, hiện thanh zoom nếu máy hỗ trợ.
@@ -300,9 +346,7 @@
 				trackCaps = {};
 				try { trackCaps = (track.getCapabilities && track.getCapabilities()) || {}; } catch (e) {}
 
-				const focusModes = trackCaps.focusMode || [];
-				if (focusModes.indexOf('continuous') !== -1) applyConstraint({ focusMode: 'continuous' });
-
+				currentZoom = null;
 				const z = trackCaps.zoom;
 				if (z && typeof z.max === 'number' && z.max > z.min) {
 					const max = Math.min(z.max, 8); // trên 8x thường quá nhiễu
@@ -310,14 +354,39 @@
 					zoomInput.max = max;
 					zoomInput.step = z.step || 0.1;
 					let v = parseFloat(lsGet(ZOOM_KEY));
-					if (!(v >= z.min && v <= max)) v = z.min;
+					if (!(v >= z.min && v <= max)) v = (DEFAULT_ZOOM >= z.min && DEFAULT_ZOOM <= max) ? DEFAULT_ZOOM : z.min;
 					zoomInput.value = v;
 					showZoom(v);
-					if (v !== z.min) applyConstraint({ zoom: v });
+					currentZoom = v;
 					zoomWrap.classList.remove('hidden');
 				} else {
 					zoomWrap.classList.add('hidden');
 				}
+				lastFocusAt = Date.now();
+				applyCamera('continuous');
+			}
+
+			// Camera mặc định có thể là camera góc rộng lấy nét cố định. Nếu vậy, tìm camera sau
+			// khác biết tự lấy nét và ghi nhớ. Trả về true nếu đã đổi sang camera khác.
+			async function findFocusCamera() {
+				const canFocus = function(m) { return m.indexOf('continuous') !== -1 || m.indexOf('single-shot') !== -1; };
+				if (focusProbed || lsGet(CAMERA_KEY) || !focusModes().length || canFocus(focusModes())) return false;
+				focusProbed = true;
+				const currentId = track.getSettings().deviceId;
+				const cams = (await navigator.mediaDevices.enumerateDevices()).filter(function(d) { return d.kind === 'videoinput' && d.deviceId && d.deviceId !== currentId; });
+				if (!cams.length) return false;
+				stopCamera(); // nhiều máy không mở được hai camera cùng lúc
+				for (const cam of cams) {
+					try {
+						const s = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: cam.deviceId } } });
+						const t = s.getVideoTracks()[0];
+						const back = t.getSettings().facingMode === 'environment';
+						const ok = back && canFocus((t.getCapabilities && t.getCapabilities().focusMode) || []);
+						s.getTracks().forEach(function(x) { x.stop(); });
+						if (ok) { lsSet(CAMERA_KEY, cam.deviceId); break; }
+					} catch (e) {}
+				}
+				return true; // luồng cũ đã đóng -> phải mở lại camera
 			}
 
 			function showZoom(v) { zoomVal.textContent = (Math.round(v * 10) / 10) + 'x'; }
@@ -325,19 +394,23 @@
 			zoomInput.addEventListener('input', function() {
 				const v = parseFloat(zoomInput.value);
 				showZoom(v);
-				applyConstraint({ zoom: v });
+				currentZoom = v;
+				applyCamera('continuous');
 				lsSet(ZOOM_KEY, String(v));
 			});
 
-			// Chạm vào hình camera để lấy nét lại (Android Chrome hỗ trợ; máy khác bỏ qua).
-			document.getElementById('reader').addEventListener('click', function() {
-				const modes = trackCaps.focusMode || [];
-				if (modes.indexOf('single-shot') === -1) return;
-				applyConstraint({ focusMode: 'single-shot' }).then(function() {
-					if (modes.indexOf('continuous') !== -1) setTimeout(function() { applyConstraint({ focusMode: 'continuous' }); }, 1500);
-				});
-				scanHint.textContent = 'Đang lấy nét...';
-				setTimeout(function() { if (track && !busy) scanHint.textContent = 'Đưa mã QR vào khung để check-in'; }, 1500);
+			// Chạm vào hình camera để lấy nét lại đúng chỗ chạm.
+			document.getElementById('reader').addEventListener('click', function(ev) {
+				if (!track || busy) return;
+				// Đổi điểm chạm sang toạ độ 0..1 của khung hình camera (video bị cắt bởi object-fit: cover)
+				const box = video.getBoundingClientRect();
+				const scale = Math.max(box.width / video.videoWidth, box.height / video.videoHeight);
+				const point = {
+					x: 0.5 + (ev.clientX - box.left - box.width / 2) / (video.videoWidth * scale),
+					y: 0.5 + (ev.clientY - box.top - box.height / 2) / (video.videoHeight * scale)
+				};
+				scanHint.textContent = refocus(point) ? 'Đang lấy nét...' : 'Máy này không cho chỉnh nét: đưa máy ra xa khoảng 20–25 cm rồi tăng zoom';
+				setTimeout(function() { if (track && !busy) scanHint.textContent = SCAN_HINT; }, 2500);
 			});
 
 			// Danh sách camera: nhiều điện thoại có 2–4 camera sau; camera mặc định có thể
@@ -398,8 +471,10 @@
 				track = stream.getVideoTracks()[0];
 				video.srcObject = stream;
 				try { await video.play(); } catch (e) {}
-				scanHint.textContent = 'Đưa mã QR vào khung để check-in';
 				enhanceCamera();
+				try { if (await findFocusCamera()) return startCamera(); } catch (e) {}
+				if (!track) return startCamera();
+				scanHint.textContent = SCAN_HINT;
 				fillCameraList();
 				busy = false;
 				scheduleScan(0);
@@ -438,6 +513,7 @@
 
 				if (busy) return; // người dùng đã rời chế độ quét trong lúc giải mã
 				if (text) { onScanSuccess(text); return; }
+				if (!refocusing && Date.now() - lastFocusAt > REFOCUS_EVERY_MS) refocus({ x: 0.5, y: 0.5 });
 				scheduleScan(SCAN_INTERVAL_MS);
 			}
 
@@ -476,7 +552,8 @@
 
 				// Camera vẫn đang chạy từ lần quét trước -> chỉ cần quét tiếp
 				if (track && track.readyState === 'live') {
-					scanHint.textContent = 'Đưa mã QR vào khung để check-in';
+					scanHint.textContent = SCAN_HINT;
+					lastFocusAt = Date.now();
 					ignoreUntil = Date.now() + 3000; // mã của khách vừa quét có thể vẫn còn trước camera
 					busy = false;
 					scheduleScan(0);
