@@ -202,7 +202,9 @@
 
 			// ==================== THÔNG TIN SỰ KIỆN (lấy từ Sheet qua Apps Script) ====================
 			let eventInfo = null;    // { time, place } đã tải trong lần mở trang này
-			let eventRequest = null; // { timer, script } của yêu cầu đang chờ
+			let eventLoading = false; // đang tải
+			let eventError = '';      // lý do lỗi gần nhất, hiện chữ nhỏ để dễ tìm nguyên nhân
+			const EVENT_TRIES = 3;   // tự thử lại khi mạng chập chờn
 
 			function escapeHtml(s) {
 				return String(s).replace(/[&<>"']/g, function(c) { return '&#' + c.charCodeAt(0) + ';'; });
@@ -230,36 +232,37 @@
 							<iframe class="event-map" title="Bản đồ địa điểm sự kiện" src="https://www.google.com/maps?q=${q}&hl=vi&z=16&output=embed" allowfullscreen></iframe>
 							<a class="btn-link" href="https://www.google.com/maps/dir/?api=1&destination=${q}" target="_blank" rel="noopener">🧭 Chỉ đường</a>` : '');
 				} else if (failed) {
-					el.innerHTML = title + `<p>Không tải được thông tin sự kiện.</p><button onclick="loadEventInfo()">Thử lại</button>`;
+					el.innerHTML = title + `<p>Không tải được thông tin sự kiện.</p><button onclick="loadEventInfo()">Thử lại</button><div class="device-small">${escapeHtml(eventError)}</div>`;
 				} else {
 					el.innerHTML = title + `<div class="loader"></div><p>Đang tải thông tin sự kiện...</p>`;
 				}
 			}
 
-			function finishEventRequest() {
-				if (!eventRequest) return;
-				clearTimeout(eventRequest.timer);
-				eventRequest.script.remove();
-				eventRequest = null;
-			}
-
-			// Callback JSONP của ?action=event (phải là hàm toàn cục)
-			function handleEvent(data) {
-				finishEventRequest();
-				if (data.status === 'event' && (data.time || data.place)) eventInfo = { time: data.time, place: data.place };
-				renderEventInfo(true);
+			// Một lần gọi ?action=event. credentials: 'omit' = không gửi cookie Google: trình duyệt đăng nhập
+			// nhiều tài khoản Google có thể bị chuyển sang link /u/1/... và nhận trang lỗi 404.
+			async function fetchEventInfo() {
+				const abort = new AbortController();
+				const timer = setTimeout(function() { abort.abort(); }, REQUEST_TIMEOUT_MS);
+				try {
+					const res = await fetch(`${SCRIPT_URL}?action=event`, { credentials: 'omit', signal: abort.signal });
+					if (!res.ok) throw new Error('HTTP ' + res.status);
+					const data = await res.json();
+					if (data.status !== 'event' || !(data.time || data.place)) throw new Error(data.message || 'Thiếu thông tin sự kiện');
+					return { time: data.time, place: data.place };
+				} finally { clearTimeout(timer); }
 			}
 
 			// Chỉ xem thông tin: KHÔNG gửi ID khách hay ID thiết bị, nên không thể check-in nhầm
-			function loadEventInfo() {
+			async function loadEventInfo() {
 				renderEventInfo(false);
-				if (eventInfo || eventRequest) return;
-				const script = document.createElement('script');
-				script.src = `${SCRIPT_URL}?action=event&callback=handleEvent`;
-				const fail = function() { finishEventRequest(); renderEventInfo(true); };
-				script.onerror = fail;
-				eventRequest = { script: script, timer: setTimeout(fail, REQUEST_TIMEOUT_MS) };
-				document.body.appendChild(script);
+				if (eventInfo || eventLoading) return;
+				eventLoading = true;
+				for (let i = 0; i < EVENT_TRIES && !eventInfo; i++) {
+					if (i) await new Promise(function(done) { setTimeout(done, 1500); });
+					try { eventInfo = await fetchEventInfo(); } catch (e) { eventError = `${e.name}: ${e.message}`; console.error(e); }
+				}
+				eventLoading = false;
+				renderEventInfo(true);
 			}
 
 			// ==================== GỌI CHECK-IN VỀ APPS SCRIPT (JSONP) ====================
