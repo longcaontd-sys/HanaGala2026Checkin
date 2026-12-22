@@ -53,6 +53,24 @@
 			.event-row span { display: block; font-size: 13px; color: #666; margin-bottom: 2px; }
 			.event-map { width: 100%; height: 260px; border: 0; border-radius: 8px; background: #eee; }
 			.btn-link { display: block; box-sizing: border-box; margin-top: 12px; padding: 14px; font-size: 18px; font-weight: bold; color: #fff; background: #1565c0; border-radius: 6px; text-decoration: none; }
+			/* Danh sách khách mời (chỉ BTC) */
+			.btn-light { background: #e3f2fd; color: #1565c0; }
+			.btn-light:hover { background: #bbdefb; }
+			.guest-count { font-size: 17px; color: #333; margin: 0 0 12px; }
+			.guest-count b { font-size: 24px; color: #2e7d32; }
+			#guest-search { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border: 1px solid #ccc; border-radius: 6px; }
+			.guest-filters { display: flex; gap: 6px; margin: 10px 0; }
+			.guest-filters button { flex: 1; margin: 0; padding: 10px 4px; background: #eee; color: #333; }
+			.guest-filters button[aria-pressed="true"] { background: #1565c0; color: #fff; }
+			.guest-scroll { max-height: 55vh; overflow-y: auto; border: 1px solid #eee; border-radius: 6px; }
+			.guest-table { width: 100%; border-collapse: collapse; font-size: 14px; text-align: left; }
+			.guest-table th { position: sticky; top: 0; background: #f4f6f9; color: #666; font-size: 12px; }
+			.guest-table th, .guest-table td { padding: 9px 6px; border-bottom: 1px solid #eee; }
+			.guest-table td:nth-child(2) { overflow-wrap: anywhere; }
+			.guest-table td:last-child { white-space: nowrap; color: #666; }
+			.guest-table tr.checked td { background: #f1f8f2; }
+			.guest-table tr.checked td:last-child { color: #2e7d32; font-weight: bold; }
+			.guest-status { font-size: 12px; color: #666; margin: 10px 0 0; }
 			.event-below { margin-top: 24px; padding-top: 20px; border-top: 1px solid #eee; }
 		</style>
 	</head>
@@ -83,6 +101,7 @@
 						<button type="submit">Check-in</button>
 					</div>
 				</form>
+				<button type="button" class="btn-big btn-light" onclick="showGuestList()">📋 Danh sách khách mời</button>
 			</div>
 
 			<!-- Khu vực hiển thị kết quả -->
@@ -343,6 +362,113 @@
 					return;
 				}
 				if (run === checkinRun) showCheckinResult(data);
+			}
+
+			// ==================== DANH SÁCH KHÁCH MỜI (chỉ xem, chỉ thiết bị BTC được cấp quyền) ====================
+			const GUEST_REFRESH_MS = 30000; // tự tải lại khi danh sách đang mở
+			let guests = null;        // [{ id, name, table, checked }]; chỉ giữ trong bộ nhớ, không lưu xuống máy
+			let guestFilter = 'all';  // all | waiting | checked
+			let guestLoading = false;
+			let guestTimer = null;
+			let guestUpdatedAt = '';
+
+			function guestListOpen() { return !!document.getElementById('guest-rows'); }
+
+			// Bỏ dấu để tìm "nguyen" ra "Nguyễn", "do" ra "Đỗ"
+			function plainText(s) {
+				return String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase();
+			}
+
+			function showGuestList() {
+				busy = true; // dừng quét, camera vẫn chạy để quay lại nhanh
+				clearTimeout(loopTimer);
+				checkinRun++; // phản hồi check-in cũ (nếu còn) không được đè lên danh sách
+				guestFilter = 'all';
+				showResult(`
+					<h2 class="scan-title">📋 Danh sách khách mời</h2>
+					<p class="guest-count" id="guest-count"></p>
+					<input type="search" id="guest-search" placeholder="Tìm theo tên hoặc ID" aria-label="Tìm theo tên hoặc ID" autocomplete="off" oninput="renderGuests()">
+					<div class="guest-filters">
+						<button data-filter="all" onclick="setGuestFilter('all')">Tất cả</button>
+						<button data-filter="waiting" onclick="setGuestFilter('waiting')">Chưa đến</button>
+						<button data-filter="checked" onclick="setGuestFilter('checked')">Đã đến</button>
+					</div>
+					<div class="guest-scroll">
+						<table class="guest-table">
+							<thead><tr><th>ID</th><th>Họ và tên</th><th>Bàn</th><th>Trạng thái</th></tr></thead>
+							<tbody id="guest-rows"></tbody>
+						</table>
+					</div>
+					<p class="guest-status" id="guest-status" role="status"></p>
+					<button class="btn-light" id="guest-refresh" onclick="loadGuests()">Làm mới</button>
+					<button class="btn-big" onclick="startScanMode()">📷 Quay lại quét</button>
+				`);
+				renderGuests();
+				loadGuests();
+			}
+
+			function setGuestFilter(f) { guestFilter = f; renderGuests(); }
+
+			function renderGuests() {
+				if (!guestListOpen()) return;
+				document.querySelectorAll('.guest-filters button').forEach(function(b) {
+					b.setAttribute('aria-pressed', String(b.dataset.filter === guestFilter));
+				});
+				if (!guests) return;
+				const words = plainText(document.getElementById('guest-search').value).split(/\s+/).filter(Boolean);
+				const shown = guests.filter(function(g) {
+					if (guestFilter !== 'all' && g.checked !== (guestFilter === 'checked')) return false;
+					const text = plainText(g.id + ' ' + g.name);
+					return words.every(function(w) { return text.includes(w); });
+				});
+				const arrived = guests.filter(function(g) { return g.checked; }).length;
+				document.getElementById('guest-count').innerHTML = `Đã đến <b>${arrived}</b>/${guests.length}`;
+				document.getElementById('guest-rows').innerHTML = shown.map(function(g) {
+					return `<tr class="${g.checked ? 'checked' : ''}"><td>${escapeHtml(g.id)}</td><td>${escapeHtml(g.name || '(Chưa nhập tên)')}</td><td>${escapeHtml(g.table || '–')}</td><td>${g.checked ? '✓ Đã đến' : 'Chưa đến'}</td></tr>`;
+				}).join('') || '<tr><td colspan="4">Không có khách phù hợp</td></tr>';
+			}
+
+			function setGuestStatus(text, isError) {
+				const el = document.getElementById('guest-status');
+				if (!el) return;
+				el.textContent = text;
+				el.classList.toggle('error', !!isError);
+				document.getElementById('guest-refresh').disabled = guestLoading;
+			}
+
+			// KHÔNG gửi ID khách, nên không thể check-in nhầm
+			async function loadGuests() {
+				clearTimeout(guestTimer);
+				if (guestLoading) { setGuestStatus('Đang tải danh sách...'); return; }
+				guestLoading = true;
+				setGuestStatus('Đang tải danh sách...');
+				let data = null, error = '';
+				try {
+					data = await callScript({ action: 'list', device: deviceId });
+					if (data.status !== 'list' && data.status !== 'unauthorized') throw new Error(data.message || 'Thiếu danh sách khách');
+				} catch (e) { error = e.message; }
+				guestLoading = false;
+
+				if (!error && data.status === 'unauthorized') {
+					guests = null;
+					if (guestListOpen()) showNoPermission();
+					return;
+				}
+				if (!error) {
+					guests = data.guests;
+					guestUpdatedAt = new Date().toLocaleTimeString('vi-VN');
+				}
+				if (!guestListOpen()) return;
+				renderGuests();
+				if (error) setGuestStatus(`Không tải được danh sách (${error}).` + (guests ? ` Đang hiện dữ liệu lúc ${guestUpdatedAt}.` : ''), true);
+				else setGuestStatus('Cập nhật lúc ' + guestUpdatedAt);
+				guestTimer = setTimeout(autoRefreshGuests, GUEST_REFRESH_MS);
+			}
+
+			function autoRefreshGuests() {
+				if (!guestListOpen()) return;
+				if (document.hidden) { guestTimer = setTimeout(autoRefreshGuests, GUEST_REFRESH_MS); return; }
+				loadGuests();
 			}
 
 			// ==================== CHẾ ĐỘ QUÉT QR BẰNG CAMERA ====================
@@ -649,6 +775,8 @@
 				}
 
 				box.classList.add('hidden');
+				box.innerHTML = ''; // gỡ màn hình cũ (danh sách khách cũng ngừng tự tải lại)
+				clearTimeout(guestTimer);
 				scannerEl.classList.remove('hidden');
 
 				if (typeof jsQR === 'undefined') {
