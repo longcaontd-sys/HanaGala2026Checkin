@@ -11,10 +11,11 @@
  * Quyền check-in lấy từ tab "Thiết bị BTC":
  *   cột A = ID thiết bị (vd BTC-6KYQ-BD7X), cột C = ô tick "Cho phép".
  *
- * Lưu ý: getActiveSheet() trong Web App luôn trả về TAB ĐẦU TIÊN của file.
- * Tab đang được check-in là tab nằm đầu tiên → đừng kéo tab "Thiết bị BTC" lên đầu.
+ * Tab được check-in là CHECKIN_SHEET_NAME bên dưới, không phụ thuộc thứ tự hay việc ẩn tab.
+ * Đổi sự kiện hoặc đổi tên tab → sửa tên ở đây rồi deploy version mới.
  */
 
+var CHECKIN_SHEET_NAME = 'Checkin GALA';
 var DEVICE_SHEET_NAME = 'Thiết bị BTC';
 
 function doGet(e) {
@@ -31,11 +32,12 @@ function doGet(e) {
     result = { status: "error", message: "Mã QR không hợp lệ!" };
   }
   else {
-    var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
+    var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(CHECKIN_SHEET_NAME);
 
     // 2. Kiểm tra cổng check-in đã mở chưa (ô F2 "Cho phép Checkin")
-    var isCheckinAllowed = sheet.getRange("F2").getValue();
-    if (isCheckinAllowed == false) {
+    if (!sheet) {
+      result = { status: "error", message: "Không tìm thấy tab: " + CHECKIN_SHEET_NAME };
+    } else if (sheet.getRange("F2").getValue() == false) {
       result = {
         status: "not_started",
         message: "Cổng check-in chưa mở!"
