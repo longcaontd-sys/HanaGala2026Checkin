@@ -46,6 +46,14 @@
 			/* font-size >= 16px để iPhone không tự phóng to trang khi bấm vào ô nhập */
 			.manual-row input { flex: 1; min-width: 0; padding: 10px; font-size: 18px; border: 1px solid #ccc; border-radius: 6px; }
 			.manual-row button { margin: 0; }
+
+			/* Thông tin sự kiện (cho người không thuộc BTC) */
+			.event-title { color: #1565c0; margin: 0 0 12px; font-size: 24px; }
+			.event-row { margin: 12px 0; font-size: 17px; color: #333; }
+			.event-row span { display: block; font-size: 13px; color: #666; margin-bottom: 2px; }
+			.event-map { width: 100%; height: 260px; border: 0; border-radius: 8px; background: #eee; }
+			.btn-link { display: block; box-sizing: border-box; margin-top: 12px; padding: 14px; font-size: 18px; font-weight: bold; color: #fff; background: #1565c0; border-radius: 6px; text-decoration: none; }
+			.event-below { margin-top: 24px; padding-top: 20px; border-top: 1px solid #eee; }
 		</style>
 	</head>
 	<body>
@@ -90,6 +98,7 @@
 			const SECRET_KEY = "HANA2026";
 			const DEVICE_KEY = 'BTC_DEVICE_ID';
 			const REQUEST_TIMEOUT_MS = 25000; // Apps Script "khởi động nguội" có thể mất vài giây
+			const EVENT_NAME = 'Hana Gala 2026'; // thời gian và địa điểm lấy từ Sheet (xem loadEventInfo)
 
 			const urlParams = new URLSearchParams(window.location.search);
 			const token = urlParams.get('token');
@@ -167,7 +176,9 @@
 					<div class="device-id" id="deviceIdText">${deviceId}</div>
 					<button onclick="copyDeviceId()" id="copyBtn">Sao chép ID</button>
 					${scanNextButton()}
+					<div class="event-below" id="event-info"></div>
 				`);
+				loadEventInfo();
 			}
 
 			function copyDeviceId() {
@@ -187,6 +198,68 @@
 
 			function vibrate(pattern) {
 				try { if (navigator.vibrate) navigator.vibrate(pattern); } catch (e) {}
+			}
+
+			// ==================== THÔNG TIN SỰ KIỆN (lấy từ Sheet qua Apps Script) ====================
+			let eventInfo = null;    // { time, place } đã tải trong lần mở trang này
+			let eventRequest = null; // { timer, script } của yêu cầu đang chờ
+
+			function escapeHtml(s) {
+				return String(s).replace(/[&<>"']/g, function(c) { return '&#' + c.charCodeAt(0) + ';'; });
+			}
+
+			// "2027-01-10 13:30" -> "13:30, Chủ nhật, 10/01/2027"; dạng khác thì giữ nguyên
+			function formatEventTime(s) {
+				const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})$/.exec(s);
+				if (!m) return s;
+				const days = ['Chủ nhật', 'Thứ hai', 'Thứ ba', 'Thứ tư', 'Thứ năm', 'Thứ sáu', 'Thứ bảy'];
+				const day = days[new Date(Date.UTC(+m[1], m[2] - 1, +m[3])).getUTCDay()];
+				return `${m[4]}, ${day}, ${m[3]}/${m[2]}/${m[1]}`;
+			}
+
+			// Vẽ vào #event-info nếu màn hình hiện tại có khối này
+			function renderEventInfo(failed) {
+				const el = document.getElementById('event-info');
+				if (!el) return;
+				const title = `<h2 class="event-title">${EVENT_NAME}</h2>`;
+				if (eventInfo) {
+					const q = encodeURIComponent(eventInfo.place);
+					el.innerHTML = title
+						+ (eventInfo.time ? `<div class="event-row"><span>🕐 Bắt đầu check-in</span><b>${escapeHtml(formatEventTime(eventInfo.time))}</b></div>` : '')
+						+ (eventInfo.place ? `<div class="event-row"><span>📍 Địa điểm</span><b>${escapeHtml(eventInfo.place)}</b></div>
+							<iframe class="event-map" title="Bản đồ địa điểm sự kiện" src="https://www.google.com/maps?q=${q}&hl=vi&z=16&output=embed" allowfullscreen></iframe>
+							<a class="btn-link" href="https://www.google.com/maps/dir/?api=1&destination=${q}" target="_blank" rel="noopener">🧭 Chỉ đường</a>` : '');
+				} else if (failed) {
+					el.innerHTML = title + `<p>Không tải được thông tin sự kiện.</p><button onclick="loadEventInfo()">Thử lại</button>`;
+				} else {
+					el.innerHTML = title + `<div class="loader"></div><p>Đang tải thông tin sự kiện...</p>`;
+				}
+			}
+
+			function finishEventRequest() {
+				if (!eventRequest) return;
+				clearTimeout(eventRequest.timer);
+				eventRequest.script.remove();
+				eventRequest = null;
+			}
+
+			// Callback JSONP của ?action=event (phải là hàm toàn cục)
+			function handleEvent(data) {
+				finishEventRequest();
+				if (data.status === 'event' && (data.time || data.place)) eventInfo = { time: data.time, place: data.place };
+				renderEventInfo(true);
+			}
+
+			// Chỉ xem thông tin: KHÔNG gửi ID khách hay ID thiết bị, nên không thể check-in nhầm
+			function loadEventInfo() {
+				renderEventInfo(false);
+				if (eventInfo || eventRequest) return;
+				const script = document.createElement('script');
+				script.src = `${SCRIPT_URL}?action=event&callback=handleEvent`;
+				const fail = function() { finishEventRequest(); renderEventInfo(true); };
+				script.onerror = fail;
+				eventRequest = { script: script, timer: setTimeout(fail, REQUEST_TIMEOUT_MS) };
+				document.body.appendChild(script);
 			}
 
 			// ==================== GỌI CHECK-IN VỀ APPS SCRIPT (JSONP) ====================
@@ -609,20 +682,22 @@
 			lsDel('BTC_CHECKIN_PASS');
 
 			// Mở trang từ link trong QR (quét bằng app camera, Zalo...) -> KHÔNG check-in.
-			// Chỉ nhận check-in khi quét bằng chính trang này (chế độ quét bên dưới).
-			function showScanHereOnly() {
-				history.replaceState(null, '', window.location.pathname); // bỏ ?token=
+			// Hiện thời gian, địa điểm, bản đồ sự kiện cho khách. Giữ ?token= trên địa chỉ để khi
+			// tải lại trang khách vẫn thấy trang này, không rơi vào chế độ quét (hỏi quyền camera).
+			function showEventInfo() {
+				document.title = EVENT_NAME;
 				showResult(`
-					<h2 class="error" style="margin-top: 0;">Chưa check-in</h2>
-					<p class="info" style="font-size: 16px;">Mã QR chỉ được nhận khi quét bằng trang check-in của Ban Tổ Chức.</p>
+					<div id="event-info"></div>
+					<div class="device-small">Mở trang này không phải là check-in. BTC: vui lòng quét mã bằng trang check-in.</div>
 				`);
+				loadEventInfo();
 			}
 
 			// KIỂM TRA LUỒNG CHẠY BAN ĐẦU:
-			// - Mở từ link trong QR (có ?token=) -> báo phải quét bằng trang này, không check-in.
+			// - Mở từ link trong QR (có ?token=) -> hiện thông tin sự kiện, không check-in.
 			// - Mở trang không có token -> vào chế độ quét QR bằng camera.
 			if (token) {
-				showScanHereOnly();
+				showEventInfo();
 			} else {
 				startScanMode();
 			}

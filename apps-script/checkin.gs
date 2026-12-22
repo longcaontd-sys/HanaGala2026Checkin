@@ -13,6 +13,9 @@
  *
  * Tab được check-in là CHECKIN_SHEET_NAME bên dưới, không phụ thuộc thứ tự hay việc ẩn tab.
  * Đổi sự kiện hoặc đổi tên tab → sửa tên ở đây rồi deploy version mới.
+ *
+ * Thông tin sự kiện cho khách (?action=event) lấy từ chính tab đó:
+ *   ô E2 = thời gian bắt đầu check-in, ô G2 = địa điểm. Sửa trong Sheet là có hiệu lực ngay.
  */
 
 var CHECKIN_SHEET_NAME = 'Checkin GALA';
@@ -24,8 +27,12 @@ function doGet(e) {
   var callback = e.parameter.callback;
   var result;
 
+  // 0. Thông tin sự kiện: ai cũng xem được, không check-in
+  if (e.parameter.action === "event") {
+    result = getEventInfo();
+  }
   // 1. Kiểm tra thiết bị có quyền check-in không
-  if (!isDeviceAllowed(device)) {
+  else if (!isDeviceAllowed(device)) {
     result = { status: "unauthorized", message: "Không có quyền check-in", device: device || "" };
   }
   else if (!id) {
@@ -76,6 +83,22 @@ function doGet(e) {
     return ContentService.createTextOutput(JSON.stringify(result))
       .setMimeType(ContentService.MimeType.JSON);
   }
+}
+
+// Thời gian + địa điểm sự kiện từ dòng 2 của tab check-in.
+function getEventInfo() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(CHECKIN_SHEET_NAME);
+  if (!sheet) return { status: "error", message: "Không tìm thấy tab: " + CHECKIN_SHEET_NAME };
+
+  var time = sheet.getRange("E2").getValue();
+  // Ô ngày giờ → "2027-01-10 13:30" (đúng giờ hiển thị trong Sheet); ô chữ → giữ nguyên
+  if (time instanceof Date) time = Utilities.formatDate(time, ss.getSpreadsheetTimeZone(), "yyyy-MM-dd HH:mm");
+  return {
+    status: "event",
+    time: String(time).trim(),
+    place: String(sheet.getRange("G2").getValue()).trim()
+  };
 }
 
 // Trả về true nếu ID thiết bị có trong tab "Thiết bị BTC" và ô "Cho phép" (cột C) được tick.
