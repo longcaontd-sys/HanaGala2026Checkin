@@ -38,6 +38,14 @@
 			.zoom-wrap input { flex: 1; }
 			.zoom-val { min-width: 38px; text-align: right; font-weight: bold; color: #1565c0; }
 			.scan-tip { font-size: 12px; color: #999; margin: 8px 0 0; }
+
+			/* Check-in bằng cách nhập ID (khi không quét được QR) */
+			.manual { margin-top: 16px; padding-top: 14px; border-top: 1px solid #eee; }
+			.manual label { display: block; font-size: 14px; color: #333; margin-bottom: 8px; text-align: left; }
+			.manual-row { display: flex; gap: 8px; }
+			/* font-size >= 16px để iPhone không tự phóng to trang khi bấm vào ô nhập */
+			.manual-row input { flex: 1; min-width: 0; padding: 10px; font-size: 18px; border: 1px solid #ccc; border-radius: 6px; }
+			.manual-row button { margin: 0; }
 		</style>
 	</head>
 	<body>
@@ -60,6 +68,13 @@
 					<select id="camera-select" class="hidden" aria-label="Chọn camera"></select>
 				</div>
 				<p class="scan-tip">Mã QR nhỏ: giữ máy cách 20–25 cm rồi tăng zoom (đừng đưa sát), chạm vào mã để lấy nét lại, hoặc thử camera khác.</p>
+				<form class="manual" id="manual-form">
+					<label for="manual-id">Không quét được? Nhập ID khách:</label>
+					<div class="manual-row">
+						<input type="text" id="manual-id" inputmode="numeric" pattern="\s*[0-9]+\s*" maxlength="6" placeholder="vd 001" title="ID chỉ gồm chữ số, vd 001" autocomplete="off" enterkeyhint="go" required>
+						<button type="submit">Check-in</button>
+					</div>
+				</form>
 			</div>
 
 			<!-- Khu vực hiển thị kết quả -->
@@ -276,6 +291,7 @@
 			let busy = true;        // true = không giải mã (đang xử lý kết quả / camera chưa sẵn sàng)
 			let loopTimer = null;
 			let detector = null;    // BarcodeDetector nếu trình duyệt hỗ trợ QR
+			let cameraStarting = false; // đang mở camera
 
 			async function initDetector() {
 				try {
@@ -476,6 +492,9 @@
 				if (!track) return startCamera();
 				scanHint.textContent = SCAN_HINT;
 				fillCameraList();
+				// Đã check-in bằng nhập ID trong lúc camera còn đang mở -> chưa quét,
+				// đợi bấm "Quét mã tiếp" (tránh quét đè lên màn hình kết quả)
+				if (scannerEl.classList.contains('hidden')) return;
 				busy = false;
 				scheduleScan(0);
 			}
@@ -560,9 +579,31 @@
 					return;
 				}
 
-				if (!detector) await initDetector();
-				startCamera();
+				// Camera đang mở dở (vd vừa nhập ID rồi quay lại) -> không mở thêm luồng thứ hai
+				if (cameraStarting) return;
+				cameraStarting = true;
+				try {
+					if (!detector) await initDetector();
+					await startCamera();
+				} finally {
+					cameraStarting = false;
+				}
 			}
+
+			// ==================== CHECK-IN BẰNG CÁCH NHẬP ID ====================
+			const manualInput = document.getElementById('manual-id');
+
+			document.getElementById('manual-form').addEventListener('submit', function(ev) {
+				ev.preventDefault();
+				let id = manualInput.value.trim();
+				if (!id) return;
+				id = id.padStart(3, '0'); // ID trong danh sách có 3 chữ số: nhập "7" = "007"
+				manualInput.value = '';
+				manualInput.blur(); // đóng bàn phím để thấy kết quả
+				busy = true;        // dừng quét trong lúc hiện kết quả
+				clearTimeout(loopTimer);
+				processCheckin(id);
+			});
 
 			// Dọn mật khẩu cũ (không còn dùng) nếu còn lưu trên máy
 			lsDel('BTC_CHECKIN_PASS');
